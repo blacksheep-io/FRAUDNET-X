@@ -1,0 +1,14 @@
+**/node_modules/
+frontend/dist/
+__pycache__/
+*.py[cod]
+.venv/
+*.sqlite*
+*.db*
+.env
+.env.*
+!.env.example
+.local/
+.qa/
+.DS_Store
+~$*

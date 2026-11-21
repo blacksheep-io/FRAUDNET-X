@@ -1,0 +1,11 @@
+{
+  "name": "fraudnet-x-browser-checks",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "test": "node browser-smoke.cjs"
+  },
+  "devDependencies": {
+    "playwright": "1.62.1"
+  }
+}
