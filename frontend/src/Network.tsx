@@ -138,16 +138,55 @@ function layout(nodes: Account[], edges: Link[]) {
   const indices = new Map(nodes.map((n, i) => [n.id, i]));
   const links = edges
     .filter((e) => e.source !== e.target)
-    .map((e) => [indices.get(e.source)!, indices.get(e.target)!]);
+    .map((e) => [indices.get(e.source)!, indices.get(e.target)!, e.count]);
+  // Weighted communities guide placement only. Risk comes from scored transactions.
+  const adjacency = nodes.map(() => new Map<number, number>());
+  for (const [a, b, weight] of links) {
+    adjacency[a].set(b, (adjacency[a].get(b) ?? 0) + weight);
+    adjacency[b].set(a, (adjacency[b].get(a) ?? 0) + weight);
+  }
+  const weights = adjacency.map((neighbors) => [...neighbors.values()].reduce((sum, w) => sum + w, 0));
+  const volume = weights.reduce((sum, w) => sum + w, 0) || 1;
+  const group = nodes.map((_, i) => i), groupWeight = [...weights];
+  for (let pass = 0; pass < 15; pass++) {
+    let moved = false;
+    for (let i = 0; i < count; i++) {
+      const prior = group[i], totals = new Map<number, number>([[prior, 0]]);
+      groupWeight[prior] -= weights[i];
+      for (const [other, weight] of adjacency[i]) {
+        const neighbor = group[other];
+        totals.set(neighbor, (totals.get(neighbor) ?? 0) + weight);
+      }
+      let best = prior;
+      let bestGain = totals.get(prior)! - weights[i] * groupWeight[prior] / volume;
+      for (const [candidate, total] of totals) {
+        const gain = total - weights[i] * groupWeight[candidate] / volume;
+        if (gain > bestGain + 1e-9) {
+          bestGain = gain;
+          best = candidate;
+        }
+      }
+      group[i] = best;
+      groupWeight[best] += weights[i];
+      if (best !== prior) moved = true;
+    }
+    if (!moved) break;
+  }
+  const communities = [...new Set(group)];
+  const anchors = group.map((id) => {
+    const angle = (communities.indexOf(id) / communities.length) * Math.PI * 2 + Math.PI;
+    if (communities.length === 1) return { x: WIDTH / 2, y: HEIGHT / 2 };
+    return { x: WIDTH / 2 + 205 * Math.cos(angle), y: HEIGHT / 2 + 105 * Math.sin(angle) };
+  });
   const pos = nodes.map((_, i) => ({
-    x: WIDTH / 2 + 235 * Math.sqrt((i + 0.4) / count) * Math.cos(i * 2.39996),
-    y: HEIGHT / 2 + 142 * Math.sqrt((i + 0.4) / count) * Math.sin(i * 2.39996),
+    x: anchors[i].x + 95 * Math.sqrt((i + 0.4) / count) * Math.cos(i * 2.39996),
+    y: anchors[i].y + 76 * Math.sqrt((i + 0.4) / count) * Math.sin(i * 2.39996),
   }));
   const rest = Math.max(53, Math.min(130, 420 / Math.sqrt(count)));
   for (let iteration = 0; iteration < 150; iteration++) {
-    const force = pos.map((p) => ({
-      x: (WIDTH / 2 - p.x) * 0.009,
-      y: (HEIGHT / 2 - p.y) * 0.021,
+    const force = pos.map((p, i) => ({
+      x: (anchors[i].x - p.x) * 0.052,
+      y: (anchors[i].y - p.y) * 0.052,
     }));
     for (let a = 0; a < count; a++)
       for (let b = a + 1; b < count; b++) {
@@ -160,11 +199,12 @@ function layout(nodes: Account[], edges: Link[]) {
         force[b].x -= dx * repulsion;
         force[b].y -= dy * repulsion;
       }
-    for (const [a, b] of links) {
+    for (const [a, b, weight] of links) {
       const dx = pos[b].x - pos[a].x,
         dy = pos[b].y - pos[a].y;
       const distance = Math.max(Math.hypot(dx, dy), 0.1);
-      const attraction = ((distance - rest) * 0.024) / distance;
+      const stiffness = group[a] === group[b] ? Math.min(.05, .023 + .004 * weight) : .0035;
+      const attraction = ((distance - rest) * stiffness) / distance;
       force[a].x += dx * attraction;
       force[a].y += dy * attraction;
       force[b].x -= dx * attraction;
@@ -176,22 +216,22 @@ function layout(nodes: Account[], edges: Link[]) {
       p.y += Math.max(-7, Math.min(7, force[i].y)) * speed;
     });
   }
-  // Fit the observed graph into the canvas, preserving relative geometry.
+  // Reserve margins for labels and use the viewport for denser networks.
   const xs = pos.map((p) => p.x),
     ys = pos.map((p) => p.y);
   const x0 = Math.min(...xs),
     x1 = Math.max(...xs),
     y0 = Math.min(...ys),
     y1 = Math.max(...ys);
-  const scale = Math.min(
-    (WIDTH - 126) / Math.max(1, x1 - x0),
-    (HEIGHT - 100) / Math.max(1, y1 - y0),
-    1.65,
-  );
+  const sx = (WIDTH - 145) / Math.max(1, x1 - x0);
+  const sy = (HEIGHT - 100) / Math.max(1, y1 - y0);
+  const smallScale = Math.min(sx, sy, 1.75);
+  const scaleX = count >= 10 ? Math.min(sx, sy * 2.1) : smallScale;
+  const scaleY = count >= 10 ? Math.min(sy, sx * 2.1) : smallScale;
   nodes.forEach((n, i) =>
     points.set(n.id, {
-      x: WIDTH / 2 + (pos[i].x - (x0 + x1) / 2) * scale,
-      y: HEIGHT / 2 + (pos[i].y - (y0 + y1) / 2) * scale,
+      x: WIDTH / 2 + (pos[i].x - (x0 + x1) / 2) * scaleX,
+      y: HEIGHT / 2 + (pos[i].y - (y0 + y1) / 2) * scaleY,
     }),
   );
   return points;
