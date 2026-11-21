@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { BriefcaseBusiness, Download, FileText } from "lucide-react";
-import { type Workspace } from "./api";
+import { api, type User, type Workspace } from "./api";
 export type Run = (
   path: string,
   body: unknown,
@@ -18,8 +18,24 @@ export function Cases({
   const [id, setId] = useState<number | null>(null),
     [note, setNote] = useState("");
   const c = ws.cases.find((c) => c.id === id) || ws.cases[0];
-  const canEdit =
-    c && (c.assignee === ws.user.username || ws.user.role === "supervisor");
+  const supervisor = ["supervisor", "administrator"].includes(ws.user.role);
+  const [team, setTeam] = useState<User[]>([]),
+    [teamError, setTeamError] = useState("");
+  useEffect(() => {
+    if (!ws.hosted || !supervisor) return;
+    let active = true;
+    api<{ users: User[] }>("/team")
+      .then((result) => {
+        if (active) setTeam(result.users);
+      })
+      .catch((e) => {
+        if (active) setTeamError(e.message);
+      });
+    return () => {
+      active = false;
+    };
+  }, [ws.hosted, supervisor]);
+  const canEdit = c && (c.assignee === ws.user.username || supervisor);
   if (!c)
     return (
       <div className="panel empty">
@@ -67,6 +83,34 @@ export function Cases({
         <a className="button" href={"/api/cases/" + c.id + "/report"} download>
           <Download size={16} /> Export case report
         </a>
+        {ws.hosted && supervisor && (
+          <form
+            key={c.id + "-" + c.assignee}
+            onSubmit={(e) => {
+              e.preventDefault();
+              const assignee = new FormData(e.currentTarget).get("assignee");
+              if (assignee !== c.assignee)
+                void run(
+                  "/cases/" + c.id + "/assignment",
+                  { assignee },
+                  "Case assignment updated.",
+                );
+            }}
+          >
+            <label>
+              Assigned investigator
+              <select name="assignee" defaultValue={c.assignee}>
+                {team.map((u) => (
+                  <option key={u.username} value={u.username}>
+                    {u.username}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {teamError && <p role="alert">{teamError}</p>}
+            <button disabled={busy || !team.length}>Save assignment</button>
+          </form>
+        )}
         <h3>Evidence notes</h3>
         {!c.notes.length && <p className="muted">No notes recorded.</p>}
         {c.notes.map((n, i) => (
@@ -111,7 +155,7 @@ export function Cases({
             </small>
           </div>
         ))}
-        {canEdit && (c.status === "Open" || ws.user.role === "supervisor") && (
+        {canEdit && (c.status === "Open" || supervisor) && (
           <button
             disabled={busy}
             onClick={() =>
@@ -136,7 +180,7 @@ export function Cases({
                 : "Reopen case"}
           </button>
         )}
-        {ws.user.role === "supervisor" && c.status === "In review" && (
+        {supervisor && c.status === "In review" && (
           <button
             disabled={busy}
             onClick={() =>

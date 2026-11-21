@@ -28,6 +28,7 @@ export type CaseFile = {
   history: { text: string; actor: string; at: string }[];
 };
 export type Workspace = {
+  hosted?: boolean;
   user: User;
   datasets: Dataset[];
   dataset: Dataset | null;
@@ -44,10 +45,22 @@ export type Experiment = {
 };
 export async function api<T>(path: string, body?: unknown): Promise<T> {
   const response = await fetch("/api" + path, {
+    credentials: "same-origin",
+    cache: "no-store",
     method: body === undefined ? "GET" : "POST",
     headers: body === undefined ? {} : { "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
+  if (
+    response.status === 401 &&
+    path !== "/login" &&
+    path !== "/session" &&
+    path !== "/account/password"
+  ) {
+    window.dispatchEvent(new Event("fraudnet:expired"));
+  }
+  if (!response.headers.get("Content-Type")?.includes("application/json"))
+    throw new Error("The workspace service is unavailable. Please try again.");
   const data = await response.json();
   if (!response.ok)
     throw new Error(data.error || data.detail || "Request failed.");

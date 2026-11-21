@@ -4,8 +4,54 @@ import {
   SlidersHorizontal,
   ChevronRight,
   ChevronLeft,
+  Download,
 } from "lucide-react";
 import { score, type Tx } from "./api";
+
+function exportTransfers(rows: Tx[]) {
+  function cell(value: string | number | null) {
+    if (value === null) return "";
+    if (typeof value === "number") return String(value);
+    const safe = /^[\s]*[=+@-]|^[\t\r\n]/.test(value) ? "'" + value : value;
+    return '"' + safe.replace(/"/g, '""') + '"';
+  }
+  const header = [
+    "Reference",
+    "Hour",
+    "From",
+    "To",
+    "Type",
+    "Amount",
+    "Score",
+    "Model version",
+  ];
+  const lines = rows.map((t) =>
+    [
+      t.ref,
+      t.time,
+      t.source,
+      t.target,
+      t.type,
+      t.amount,
+      t.score,
+      t.model_version,
+    ]
+      .map(cell)
+      .join(","),
+  );
+  const url = URL.createObjectURL(
+    new Blob([[header.join(","), ...lines].join("\r\n")], {
+      type: "text/csv;charset=utf-8",
+    }),
+  );
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "fraudnet-transfers.csv";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 
 export function Ledger({
   rows,
@@ -39,7 +85,15 @@ export function Ledger({
     <section className="panel">
       <div className="panel-title">
         <h2>Transfer ledger</h2>
-        <span className="chip">{filtered.length} records</span>
+        <div className="ledger-actions">
+          <span className="chip">{filtered.length} records</span>
+          <button
+            disabled={!filtered.length}
+            onClick={() => exportTransfers(filtered)}
+          >
+            <Download size={14} /> Export CSV
+          </button>
+        </div>
       </div>
       <div className="filters">
         <label className="search">

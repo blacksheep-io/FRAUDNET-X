@@ -740,3 +740,73 @@ dialog .panel-title {
     margin-top: 30px;
   }
 }
+
+.rail {
+  overflow-y: auto;
+}
+.rail-section.account-section {
+  margin-top: 20px;
+}
+.rail-bottom {
+  padding-top: 14px;
+}
+.account-panels,
+.admin-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.settings-box {
+  margin-bottom: 16px;
+}
+.settings-box dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 13px 24px;
+  margin: 24px 0;
+}
+.settings-box dt,
+.settings-box p {
+  color: #afc1cd;
+}
+.settings-box dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.settings-box .eyebrow,
+.ledger-actions,
+.preference {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.settings-box .preference {
+  flex-direction: row;
+  margin: 18px 0;
+}
+.preference input {
+  width: auto;
+}
+.compact-ledger .scroll td {
+  padding-block: 5px;
+}
+.ledger-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+@media (max-width: 760px) {
+  .account-panels,
+  .admin-grid {
+    grid-template-columns: 1fr;
+  }
+  .rail-section {
+    margin-top: 16px;
+  }
+  .rail-section.second,
+  .rail-section.account-section {
+    margin-top: 12px;
+  }
+  .ledger-actions .chip {
+    display: none;
+  }
+}

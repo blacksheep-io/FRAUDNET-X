@@ -9,12 +9,12 @@ import {
 import {
   Activity,
   ArrowLeftRight,
-  ArrowUpRight,
   BriefcaseBusiness,
   ChevronRight,
   Database,
   FileSearch,
-  Fingerprint,
+  Settings2,
+  UserRound,
   FlaskConical,
   FolderOpen,
   Layers3,
@@ -30,6 +30,16 @@ import {
   X,
 } from "lucide-react";
 import Network from "./Network";
+import Mark from "./Brand";
+import { Entry } from "./Entry";
+import { Profile, Settings } from "./Account";
+import {
+  currentPage,
+  destinationAfterSignIn,
+  pagePaths,
+  signInUrl,
+  type Page,
+} from "./paths";
 import { api, compact, score, type Tx, type User, type Workspace } from "./api";
 import { Ledger } from "./Ledger";
 import { Cases } from "./Cases";
@@ -42,9 +52,12 @@ const pages = [
   ["Case files", BriefcaseBusiness],
   ["Research lab", FlaskConical],
   ["Audit trail", Activity],
+  ["Profile", UserRound],
+  ["Settings", Settings2],
 ] as const;
-type Page = (typeof pages)[number][0];
 const descriptions: Record<Page, string> = {
+  Profile: "View your identity, access and sign-in credentials.",
+  Settings: "Configure this workspace and your display preferences.",
   Overview: "Review activity and prioritize scored transactions.",
   "Network explorer": "Trace transfers and inspect the accounts behind them.",
   Transactions: "Search the ledger and inspect transaction-level evidence.",
@@ -75,16 +88,6 @@ function Modal({
       </div>
       <div className="dialog-body">{children}</div>
     </dialog>
-  );
-}
-function Mark() {
-  return (
-    <span className="brand">
-      <span className="brand-mark">
-        <Fingerprint size={26} />
-      </span>
-      Fraudnet<span className="brand-x">X</span>
-    </span>
   );
 }
 function Overview({
@@ -160,7 +163,15 @@ export default function App() {
   const [ws, setWs] = useState<Workspace | null>(null),
     [signedOut, setSignedOut] = useState(false),
     [busy, setBusy] = useState(false),
-    [page, setPage] = useState<Page>("Network explorer"),
+    [page, setPage] = useState<Page>(() => currentPage()),
+    [demoEnabled, setDemoEnabled] = useState(false),
+    [compactRows, setCompactRows] = useState(() => {
+      try {
+        return localStorage.getItem("fraudnet.compact") === "true";
+      } catch {
+        return false;
+      }
+    }),
     [message, setMessage] = useState(""),
     [error, setError] = useState(""),
     [modal, setModal] = useState(""),
@@ -184,12 +195,25 @@ export default function App() {
   const initialize = useCallback(async () => {
     setError("");
     try {
-      const { user } = await api<{ user: User | null }>("/session");
+      const { user, demo_enabled } = await api<{
+        user: User | null;
+        demo_enabled?: boolean;
+      }>("/session");
+      setDemoEnabled(demo_enabled ?? true);
       if (!user) {
+        if (location.pathname !== "/signin")
+          history.replaceState(null, "", signInUrl(location.pathname));
+        setWs(null);
         setSignedOut(true);
         return;
       }
       await refresh();
+      const destination =
+        location.pathname === "/signin"
+          ? destinationAfterSignIn()
+          : pagePaths[currentPage()];
+      history.replaceState(null, "", destination);
+      setPage(currentPage());
     } catch (e) {
       setError((e as Error).message);
     }
@@ -197,6 +221,33 @@ export default function App() {
   useEffect(() => {
     void initialize();
   }, [initialize]);
+  useEffect(() => {
+    function restorePage() {
+      if (!location.pathname.startsWith("/app/")) {
+        location.reload();
+        return;
+      }
+      setPage(currentPage());
+      setModal("");
+      setError("");
+      setMenu(false);
+    }
+    const expire = () => location.replace(signInUrl(location.pathname));
+    function restoreBrowser(event: PageTransitionEvent) {
+      if (event.persisted) location.reload();
+    }
+    window.addEventListener("popstate", restorePage);
+    window.addEventListener("fraudnet:expired", expire);
+    window.addEventListener("pageshow", restoreBrowser);
+    return () => {
+      window.removeEventListener("popstate", restorePage);
+      window.removeEventListener("fraudnet:expired", expire);
+      window.removeEventListener("pageshow", restoreBrowser);
+    };
+  }, []);
+  useEffect(() => {
+    document.title = (ws ? page : "Investigator sign-in") + " · FRAUDNET-X";
+  }, [ws, page]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (ws && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
@@ -209,6 +260,8 @@ export default function App() {
     return () => window.removeEventListener("keydown", key);
   }, [ws]);
   const navigate = (p: Page) => {
+    if (location.pathname !== pagePaths[p])
+      history.pushState(null, "", pagePaths[p]);
     setPage(p);
     setMenu(false);
     setModal("");
@@ -225,7 +278,7 @@ export default function App() {
         setWs(null);
         setSignedOut(true);
         setModal("");
-        setPage("Network explorer");
+        location.replace("/signin");
         return true;
       }
       await refresh(
@@ -233,6 +286,11 @@ export default function App() {
           ? result.id
           : ws?.dataset?.id,
       );
+      if (path === "/login" || path === "/demo-session") {
+        const destination = destinationAfterSignIn();
+        history.replaceState(null, "", destination);
+        setPage(currentPage());
+      }
       setSignedOut(false);
       setMessage(msg);
       return true;
@@ -277,76 +335,27 @@ export default function App() {
   };
   if (!ws)
     return (
-      <main className="welcome">
-        <div className="welcome-box">
-          <Mark />
-          <div className="eyebrow">INVESTIGATION WORKSPACE</div>
-          <h1>Financial network investigation</h1>
-          <p>
-            Follow a transfer through its account network and assemble a case
-            from the evidence.
-          </p>
-          {error && (
-            <div role="alert" className="notice fail">
-              {error}
-            </div>
-          )}
-          {signedOut ? (
-            <>
-              <button
-                className="primary wide"
-                disabled={busy}
-                onClick={() =>
-                  run("/demo-session", {}, "Synthetic workspace ready.")
-                }
-              >
-                Open synthetic demo <ArrowUpRight size={17} />
-              </button>
-              <details>
-                <summary>Investigator sign-in</summary>
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    const d = new FormData(e.currentTarget);
-                    void run(
-                      "/login",
-                      {
-                        username: d.get("username"),
-                        password: d.get("password"),
-                      },
-                      "Signed in.",
-                    );
-                  }}
-                >
-                  <label>
-                    Username
-                    <input name="username" required autoComplete="username" />
-                  </label>
-                  <label>
-                    Password
-                    <input
-                      name="password"
-                      required
-                      type="password"
-                      autoComplete="current-password"
-                    />
-                  </label>
-                  <button disabled={busy}>Sign in</button>
-                </form>
-              </details>
-            </>
-          ) : error ? (
-            <button onClick={initialize}>Retry connection</button>
-          ) : (
-            <p role="status">Connecting to local workspace…</p>
-          )}
-        </div>
-      </main>
+      <Entry
+        busy={busy}
+        error={error}
+        ready={signedOut}
+        demoEnabled={demoEnabled}
+        run={run}
+        retry={initialize}
+      />
     );
+  const accountPage = page === "Profile" || page === "Settings";
+  const demo = ws.user.username.startsWith("demo-");
   const selected = ws.dataset,
     flagged = ws.transactions.filter((t) => (t.score ?? 0) >= 0.5).length;
   return (
-    <div className={"shell " + (menu ? "mobile-open" : "")}>
+    <div
+      className={[
+        "shell",
+        menu ? "mobile-open" : "",
+        compactRows ? "compact-ledger" : "",
+      ].join(" ")}
+    >
       <aside className="rail">
         <Mark />
         <div className="rail-section">INVESTIGATION</div>
@@ -354,6 +363,9 @@ export default function App() {
           {pages.map(([name, Icon], i) => (
             <div key={name}>
               {i === 4 && <div className="rail-section second">ANALYSIS</div>}
+              {i === 6 && (
+                <div className="rail-section account-section">ACCOUNT</div>
+              )}
               <button
                 className={page === name ? "active" : ""}
                 aria-current={page === name ? "page" : undefined}
@@ -370,7 +382,7 @@ export default function App() {
         </nav>
         <div className="rail-bottom">
           <div className="rail-status">
-            <i /> Local workspace
+            <i /> {ws.hosted ? "Hosted workspace" : "Local workspace"}
           </div>
           <div className="identity">
             <span className="avatar">
@@ -423,75 +435,79 @@ export default function App() {
               <h1>{page}</h1>
               <p>{descriptions[page]}</p>
             </div>
-            <button
-              className="button"
-              onClick={() => {
-                setFile(null);
-                setModal("import");
-              }}
-            >
-              <Upload size={15} /> Import dataset
-            </button>
-          </div>
-          <div className="dataset-line">
-            <Database size={15} />
-            {ws.datasets.length ? (
-              <select
-                aria-label="Active dataset"
-                value={selected?.id || ""}
-                disabled={busy}
-                onChange={async (e) => {
-                  setBusy(true);
-                  setAccount("");
-                  try {
-                    await refresh(Number(e.target.value));
-                    setMessage("");
-                    setError("");
-                  } catch (err) {
-                    setError((err as Error).message);
-                  } finally {
-                    setBusy(false);
-                  }
+            {!accountPage && !(ws.hosted && demo) && (
+              <button
+                className="button"
+                onClick={() => {
+                  setFile(null);
+                  setModal("import");
                 }}
               >
-                {ws.datasets.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.name}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <button
-                disabled={busy}
-                onClick={() =>
-                  run("/datasets/demo", {}, "Demo dataset loaded.")
-                }
-              >
-                Load demo dataset
-              </button>
-            )}
-            {selected?.synthetic && (
-              <span className="chip">Synthetic data</span>
-            )}
-            {selected?.kind === "card" && (
-              <small>Card scoring requires a card-specific model.</small>
-            )}
-            {selected && selected.kind !== "card" && (
-              <button
-                className="analyze"
-                disabled={busy}
-                onClick={() =>
-                  run(
-                    "/datasets/" + selected.id + "/analyze",
-                    {},
-                    "Scoring run complete.",
-                  )
-                }
-              >
-                <Play size={13} /> Run detection
+                <Upload size={15} /> Import dataset
               </button>
             )}
           </div>
+          {!accountPage && (
+            <div className="dataset-line">
+              <Database size={15} />
+              {ws.datasets.length ? (
+                <select
+                  aria-label="Active dataset"
+                  value={selected?.id || ""}
+                  disabled={busy}
+                  onChange={async (e) => {
+                    setBusy(true);
+                    setAccount("");
+                    try {
+                      await refresh(Number(e.target.value));
+                      setMessage("");
+                      setError("");
+                    } catch (err) {
+                      setError((err as Error).message);
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                >
+                  {ws.datasets.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.name}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <button
+                  disabled={busy}
+                  onClick={() =>
+                    run("/datasets/demo", {}, "Demo dataset loaded.")
+                  }
+                >
+                  Load demo dataset
+                </button>
+              )}
+              {selected?.synthetic && (
+                <span className="chip">Synthetic data</span>
+              )}
+              {selected?.kind === "card" && (
+                <small>Card scoring requires a card-specific model.</small>
+              )}
+              {selected && selected.kind !== "card" && (
+                <button
+                  className="analyze"
+                  disabled={busy}
+                  onClick={() =>
+                    run(
+                      "/datasets/" + selected.id + "/analyze",
+                      {},
+                      "Scoring run complete.",
+                    )
+                  }
+                >
+                  <Play size={13} /> Run detection
+                </button>
+              )}
+            </div>
+          )}
           {(message || busy) && (
             <div className="notice" role="status">
               {busy ? "Working…" : message}
@@ -502,29 +518,46 @@ export default function App() {
               {error}
             </div>
           )}
-          <div className="ribbon">
-            {[
-              [ArrowLeftRight, "Transfers", compact(ws.transactions.length)],
-              [NetworkIcon, "Accounts", compact(accounts.length)],
-              [TriangleAlert, "Scores ≥ 0.50", String(flagged)],
-              [
-                FolderOpen,
-                "Active cases",
-                String(ws.cases.filter((c) => c.status !== "Closed").length),
-              ],
-            ].map(([Ic, label, value]) => {
-              const I = Ic as typeof Activity;
-              return (
-                <div key={String(label)}>
-                  <small>
-                    <I size={14} />
-                    {String(label)}
-                  </small>
-                  <b>{String(value)}</b>
-                </div>
-              );
-            })}
-          </div>
+          {!accountPage && (
+            <div className="ribbon">
+              {[
+                [ArrowLeftRight, "Transfers", compact(ws.transactions.length)],
+                [NetworkIcon, "Accounts", compact(accounts.length)],
+                [TriangleAlert, "Scores ≥ 0.50", String(flagged)],
+                [
+                  FolderOpen,
+                  "Active cases",
+                  String(ws.cases.filter((c) => c.status !== "Closed").length),
+                ],
+              ].map(([Ic, label, value]) => {
+                const I = Ic as typeof Activity;
+                return (
+                  <div key={String(label)}>
+                    <small>
+                      <I size={14} />
+                      {String(label)}
+                    </small>
+                    <b>{String(value)}</b>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          {page === "Profile" && <Profile ws={ws} />}
+          {page === "Settings" && (
+            <Settings
+              ws={ws}
+              compact={compactRows}
+              setCompact={(value) => {
+                setCompactRows(value);
+                try {
+                  localStorage.setItem("fraudnet.compact", String(value));
+                } catch {
+                  /* Storage unavailable for this browser. */
+                }
+              }}
+            />
+          )}
           {page === "Network explorer" && (
             <Network
               key={String(selected?.id) + "|" + account}
@@ -730,7 +763,7 @@ export default function App() {
                 defaultValue={"Review " + tx.ref}
               />
             </label>
-            {ws.user.role === "supervisor" && (
+            {["supervisor", "administrator"].includes(ws.user.role) && (
               <label>
                 Assign to investigator
                 <input
