@@ -17,4 +17,4 @@ services:
       - key: FRAUDNET_APP_ORIGINS
         sync: false
       - key: FRAUDNET_DEMO_ENABLED
-        value: "false"
+        value: "true"
