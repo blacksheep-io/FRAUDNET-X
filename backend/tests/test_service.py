@@ -121,6 +121,16 @@ class InvestigatorService(unittest.TestCase):
         state = self.request("/api/workspace",cookie=tokens["lead"])[0]["cases"][0]
         self.assertEqual(state["status"], "Open")
         self.assertEqual(len(state["history"]), 4)
+        team = self.request("/api/team", cookie=tokens["lead"])[0]["users"]
+        self.assertEqual([member["username"] for member in team], ["lead", "peer", "reviewer"])
+        self.request(f"/api/cases/{case}/assignment", {"assignee":"peer"}, tokens["reviewer"], status=403)
+        self.request(f"/api/cases/{case}/assignment", {"assignee":"missing"}, tokens["lead"], status=404)
+        self.request(f"/api/cases/{case}/assignment", {"assignee":"peer"}, tokens["lead"])
+        self.request(f"/api/cases/{case}/notes", {"text":"Reassigned"}, tokens["reviewer"], status=403)
+        self.request(f"/api/cases/{case}/notes", {"text":"New investigator note"}, tokens["peer"])
+        state = self.request("/api/workspace", cookie=tokens["lead"])[0]["cases"][0]
+        self.assertEqual(state["assignee"], "peer")
+        self.assertIn("Assigned to peer", state["history"][-1]["text"])
 
     def test_host_origin_session_and_static_guards(self):
         self.request("/api/demo-session",{},headers={"Origin":"https://other.example"},status=403)

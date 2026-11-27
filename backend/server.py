@@ -108,6 +108,8 @@ class Handler(BaseHTTPRequestHandler):
             return {"user": identity}, {"Set-Cookie": cookie}
         if not user:
             raise Problem("Sign in to access the workspace.", 401)
+        if path == "/api/team" and not post:
+            return store.team_members(db, user), {}
         if path == "/api/logout" and post:
             db.execute("DELETE FROM sessions WHERE token_hash=?", (store.token_hash(token),))
             store.audit(db, user, "Signed out")
@@ -126,7 +128,9 @@ class Handler(BaseHTTPRequestHandler):
         analysis = re.fullmatch(r"/api/datasets/([0-9]{1,18})/analyze", path)
         if analysis and post:
             return store.analyze(db, user, int(analysis[1])), {}
-        case = re.fullmatch(r"/api/cases/([0-9]{1,18})/(notes|status|report)", path)
+        case = re.fullmatch(r"/api/cases/([0-9]{1,18})/(notes|status|report|assignment)", path)
+        if case and case[2] == "assignment" and post:
+            return store.assign_case(db, user, int(case[1]), body), {}
         if case and case[2] != "report" and post:
             return store.update_case(db, user, int(case[1]), case[2], body), {}
         if case and case[2] == "report" and not post:

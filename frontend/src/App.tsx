@@ -112,6 +112,20 @@ function Overview({
         Math.floor((16 * (t.time - start)) / Math.max(1, end - start)),
       )
     ]++;
+  const scoreBins = [
+    { name: "Below 0.25", count: 0 },
+    { name: "0.25 to < 0.50", count: 0 },
+    { name: "0.50 to < 0.75", count: 0 },
+    { name: "0.75 and above", count: 0 },
+    { name: "Unscored", count: 0 },
+  ];
+  for (const row of ws.transactions) {
+    const i =
+      row.score === null
+        ? 4
+        : Math.min(3, Math.max(0, Math.floor(row.score * 4)));
+    scoreBins[i].count++;
+  }
   return (
     <div className="overview-grid">
       <section className="panel padded">
@@ -155,6 +169,23 @@ function Overview({
             <em>{score(t.score)}</em>
           </button>
         ))}
+      </section>
+      <section className="panel padded">
+        <div className="eyebrow">MODEL OUTPUT</div>
+        <h2>Score distribution</h2>
+        <div className="score-bins">
+          {scoreBins.map((b) => (
+            <div key={b.name}>
+              <span>{b.name}</span>
+              <progress
+                aria-label={b.name + " score range"}
+                value={b.count}
+                max={Math.max(1, ws.transactions.length)}
+              />
+              <b>{b.count.toLocaleString()}</b>
+            </div>
+          ))}
+        </div>
       </section>
     </div>
   );
@@ -259,6 +290,35 @@ export default function App() {
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   }, [ws]);
+  const username = ws?.user.username;
+  useEffect(() => {
+    if (!username) return;
+    let active = true;
+    async function verifySession() {
+      if (document.visibilityState !== "visible") return;
+      try {
+        const { user } = await api<{ user: User | null }>("/session");
+        if (active && user?.username !== username)
+          location.replace(signInUrl(location.pathname));
+      } catch {
+        // The next private request reports service availability.
+      }
+    }
+    const channel =
+      typeof BroadcastChannel === "undefined"
+        ? null
+        : new BroadcastChannel("fraudnet-session");
+    if (channel)
+      channel.onmessage = () => {
+        void verifySession();
+      };
+    document.addEventListener("visibilitychange", verifySession);
+    return () => {
+      active = false;
+      channel?.close();
+      document.removeEventListener("visibilitychange", verifySession);
+    };
+  }, [username]);
   const navigate = (p: Page) => {
     if (location.pathname !== pagePaths[p])
       history.pushState(null, "", pagePaths[p]);
@@ -274,6 +334,14 @@ export default function App() {
     setError("");
     try {
       const result = await api<{ id?: number }>(path, body);
+      if (
+        ["/login", "/demo-session", "/logout"].includes(path) &&
+        typeof BroadcastChannel !== "undefined"
+      ) {
+        const channel = new BroadcastChannel("fraudnet-session");
+        channel.postMessage("changed");
+        channel.close();
+      }
       if (path === "/logout") {
         setWs(null);
         setSignedOut(true);

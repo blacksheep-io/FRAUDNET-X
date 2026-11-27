@@ -12,7 +12,7 @@ function AdminUsers() {
     [busy, setBusy] = useState(false);
   async function load() {
     const result = await api<{ users: Member[] }>("/admin/users");
-    setUsers(result.users);
+    setUsers(result.users.filter((u) => u.role !== "administrator"));
   }
   useEffect(() => {
     void load().catch((e) => setError(e.message));
@@ -76,7 +76,6 @@ function AdminUsers() {
             <select name="role">
               <option value="analyst">Fraud analyst</option>
               <option value="supervisor">Investigation supervisor</option>
-              <option value="administrator">Administrator</option>
             </select>
           </label>
           <label>

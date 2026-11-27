@@ -19,7 +19,9 @@ function provisionReviewer(dbPath, password) {
     'from backend import store',
     'store.initialize(sys.argv[1])',
     'with closing(store.connect(sys.argv[1])) as db, db:',
-    '    store.add_user(db, "test-reviewer", sys.stdin.read(), "supervisor")',
+    '    password = sys.stdin.read()',
+    '    store.add_user(db, "test-reviewer", password, "supervisor")',
+    '    store.add_user(db, "test-analyst", password, "analyst")',
   ].join('\n')
   const task = spawnSync(python, ['-c', code, dbPath], {
     cwd: root, input: password, encoding: 'utf8', windowsHide: true,
@@ -70,6 +72,21 @@ async function exerciseDemo(page) {
   await page.getByText('Scoring run complete.', { exact: true }).waitFor()
   await navigate(page, 'Overview')
   await page.getByRole('heading', { name: 'Highest scored transfers' }).waitFor()
+  await navigate(page, 'Transactions')
+  const reference = await page.locator('tbody tr').first().locator('td').first().innerText()
+  await page.getByLabel('Search transfers').fill(reference)
+  const csvDownload = page.waitForEvent('download')
+  await button(page, 'Export CSV').click()
+  const csvFile = await csvDownload
+  const csv = await fs.readFile(await csvFile.path(), 'utf8')
+  assert.equal(csv.split(/\r?\n/).length, 2)
+  assert.ok(csv.includes(reference))
+  await navigate(page, 'Profile')
+  await page.getByRole('heading', {name:'Sign-in credentials'}).waitFor()
+  await navigate(page, 'Settings')
+  await page.getByLabel('Use compact ledger rows').check()
+  await page.reload()
+  assert.ok(await page.getByLabel('Use compact ledger rows').isChecked())
   await navigate(page, 'Research lab')
   await page.getByRole('img', { name: /precision.recall curve/i }).waitFor()
   await page.locator('table tbody button').last().click()
@@ -115,7 +132,7 @@ async function exerciseDemo(page) {
 }
 
 async function exerciseTeamReview(page, password) {
-  await page.getByText('Investigator sign-in', { exact: true }).click()
+  await page.getByRole('heading', { name: 'Investigator sign-in', exact: true }).waitFor()
   await page.getByLabel('Username', { exact: true }).fill('test-reviewer')
   await page.getByLabel('Password', { exact: true }).fill(password)
   await button(page, 'Sign in').click()
@@ -131,6 +148,9 @@ async function exerciseTeamReview(page, password) {
   await button(page, 'Run detection').click()
   await page.getByText('Scoring run complete.', { exact: true }).waitFor()
   await openCase(page, 'Review of imported CSV')
+  await page.getByLabel('Assigned investigator').selectOption('test-analyst')
+  await button(page,'Save assignment').click()
+  await page.getByText(/^Open · Assigned to test-analyst$/).waitFor()
   await button(page, 'Submit for review').click()
   await button(page, 'Return for more evidence').click()
   await button(page, 'Submit for review').click()
@@ -155,9 +175,44 @@ async function main() {
     page.setDefaultTimeout(6500)
     const errors = []
     page.on('pageerror', error => { errors.push(error.message); console.error(error.message) })
+    const apiRequests=[]
+    page.on('request', request=>{if(request.url().startsWith(url+'/api/'))apiRequests.push(request.url())})
     await page.goto(url)
+    await page.getByRole('heading',{name:/Trace a transfer/}).waitFor()
+    await button(page,'Inspect sample transfer TX-041-00001').click()
+    await page.getByText('856.77',{exact:true}).waitFor()
+    assert.equal(apiRequests.length,0,'Public landing should read no private API')
+    if(process.argv.includes('--screenshot'))await page.screenshot({path:path.join(root,'docs','landing-page.png')})
+    assert.equal((await page.request.get(url+'/api/workspace')).status(),401)
+    await page.goto(url+'/app/cases')
+    await page.waitForURL(/\/signin\?next=%2Fapp%2Fcases$/)
+    await page.getByLabel('Username',{exact:true}).waitFor()
+    assert.equal(await page.getByRole('navigation').count(),0)
+    await page.goto(url)
+    await page.getByRole('link',{name:'Launch synthetic demo'}).first().click()
     await exerciseDemo(page)
     await exerciseTeamReview(page, password)
+    const mobile=await browser.newPage({viewport:{width:390,height:844},deviceScaleFactor:1,isMobile:true,hasTouch:true})
+    mobile.setDefaultTimeout(6500)
+    await mobile.goto(url)
+    await mobile.getByRole('heading',{name:/Trace a transfer/}).waitFor()
+    assert.ok(await mobile.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Landing mobile overflow')
+    await mobile.goto(url+'/app/transactions')
+    await mobile.getByRole('button',{name:'Try the synthetic demo'}).click()
+    await button(mobile,'Open synthetic demo').click()
+    await mobile.getByRole('heading',{name:'Transactions',exact:true,level:1}).waitFor()
+    assert.ok(await mobile.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Transactions mobile overflow')
+    await button(mobile,'Toggle navigation').click()
+    await navigate(mobile,'Network explorer')
+    await mobile.locator('[data-node]').first().waitFor()
+    assert.ok(await mobile.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Network mobile overflow')
+    await button(mobile,'Toggle navigation').click()
+    await button(mobile,'Sign out').click()
+    await mobile.getByLabel('Username',{exact:true}).waitFor()
+    assert.equal((await mobile.request.get(url+'/api/workspace')).status(),401)
+    await mobile.goto(url+'/app/research')
+    await mobile.getByRole('heading',{name:'Investigator sign-in',exact:true}).waitFor()
+    await mobile.close()
     assert.deepEqual(errors, [], 'Unexpected browser errors')
     console.log('Browser smoke test passed for demo and team workflows.')
   } finally {

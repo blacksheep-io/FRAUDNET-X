@@ -1,0 +1,7 @@
+# Access to an investigation
+
+The public landing page loads without a session. A direct application link checks the session before it requests private workspace data. The HTTP service independently authenticates and authorizes each data operation, checks the account scope, and checks ownership or review permissions before a case mutation. Named team accounts share a workspace. Each demo identity has its own dataset and case scope.
+
+The hosted cookie is `__Host-fraudnet_session`, with Path=/, Secure, HttpOnly and SameSite=Lax. The browser sends it to its own application host. The relay forwards only the investigation session cookie to the configured FastAPI service. Sensitive responses use no-store. The database holds a SHA-256 digest of an opaque random token with an eight-hour expiry. Login passwords have random salts and PBKDF2-HMAC-SHA256 hashes. Logout removes the session. Hosted password recovery uses an administrator or operator reset that revokes old sessions. Enrollment requires an operator or authorized administrator.
+
+Analysts import and inspect transfers and work on assigned cases. Supervisors manage case review and assignment. Hosted administrators also provision named users and handle credential resets. The portable edition provisions named analysts and supervisors with the Windows launcher and binds to loopback. The system does not send password-reset email. See the [deployment guide](DEPLOYMENT_GUIDE.md) for the initial administrator, exact origins, demo switch and separation of credentials.

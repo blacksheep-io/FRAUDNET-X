@@ -40,19 +40,22 @@ def password_hash(password, salt):
     return hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 310000).hex()
 
 
-def add_user(db, username, password, role):
-    username = field(username, "Username", 80)
-    if username.startswith("demo-") or role not in ("analyst", "supervisor"):
-        raise Problem("Choose a valid role and a username outside the reserved demo namespace.")
+def encoded_password(password):
     if not isinstance(password, str) or not 12 <= len(password) <= 256:
         raise Problem("Choose a password between 12 and 256 characters.")
     salt = secrets.token_bytes(16)
-    value = salt.hex() + ":" + password_hash(password, salt)
-    try:
-        db.execute("INSERT INTO users(username,password_hash,role,scope) VALUES (?,?,?,'team')",
-                   (username, value, role))
-    except sqlite3.IntegrityError:
-        raise Problem("Username already exists.", 409) from None
+    return salt.hex() + ":" + password_hash(password, salt)
+
+
+def add_user(db, username, password, role):
+    username = field(username, "Username", 80)
+    roles = ("analyst", "supervisor") if isinstance(db, sqlite3.Connection) else ("analyst", "supervisor", "administrator")
+    if username.startswith("demo-") or username == "system/operator" or role not in roles:
+        raise Problem("Choose a valid role and a username outside the reserved demo namespace.")
+    result = db.execute("""INSERT INTO users(username,password_hash,role,scope) VALUES (?,?,?,'team')
+                           ON CONFLICT(username) DO NOTHING""", (username, encoded_password(password), role))
+    if result.rowcount != 1:
+        raise Problem("Username already exists.", 409)
 
 
 def user_public(user):
@@ -85,16 +88,22 @@ def session_user(db, token):
                       (token_hash(token), int(time.time()))).fetchone()
 
 
-def login(db, body):
-    username = field(body.get("username"), "Username", 80)
-    password = body.get("password")
+def verify_password(row, password):
     if not isinstance(password, str) or len(password) > 256:
         raise Problem("Invalid username or password.", 401)
-    row = db.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
     saved = row["password_hash"] if row and row["password_hash"] else None
     salt, digest = saved.split(":") if saved else ("00" * 16, "00" * 32)
     if not hmac.compare_digest(password_hash(password, bytes.fromhex(salt)), digest) or not saved:
         raise Problem("Invalid username or password.", 401)
+
+
+def login(db, body):
+    username = field(body.get("username"), "Username", 80)
+    query = "SELECT * FROM users WHERE username=?"
+    if not isinstance(db, sqlite3.Connection):
+        query += " FOR UPDATE"
+    row = db.execute(query, (username,)).fetchone()
+    verify_password(row, body.get("password"))
     return user_public(row), create_session(db, row)
 
 
@@ -108,8 +117,8 @@ def demo_session(db):
 
 
 def persist_dataset(db, user, name, kind, rows):
-    dataset_id = db.execute("INSERT INTO datasets(scope,name,kind,synthetic,created_at) VALUES (?,?,?,?,?)",
-                            (user["scope"], name, kind, int(kind in ("synthetic", "paysim")), now())).lastrowid
+    dataset_id = insert_id(db, "INSERT INTO datasets(scope,name,kind,synthetic,created_at) VALUES (?,?,?,?,?)",
+                           (user["scope"], name, kind, int(kind in ("synthetic", "paysim")), now()))
     db.executemany("""INSERT INTO transactions(dataset_id,ref,time,source,target,type,amount,label,features)
                       VALUES (?,?,?,?,?,?,?,?,?)""",
                    ((dataset_id, r["ref"], r["time"], r.get("source"), r.get("target"), r["type"],
@@ -152,10 +161,18 @@ def analyze(db, user, dataset_id):
     return {"count": len(rows), "model_version": version}
 
 
-def case_for(db, user, case_id):
-    row = db.execute("""SELECT c.* FROM cases c JOIN transactions t ON c.transaction_id=t.id
-                        JOIN datasets d ON t.dataset_id=d.id WHERE c.id=? AND d.scope=?""",
-                     (case_id, user["scope"])).fetchone()
+def insert_id(db, sql, params):
+    if isinstance(db, sqlite3.Connection):
+        return db.execute(sql, params).lastrowid
+    return db.execute(sql + " RETURNING id", params).fetchone()["id"]
+
+
+def case_for(db, user, case_id, *, for_update=False):
+    query = """SELECT c.* FROM cases c JOIN transactions t ON c.transaction_id=t.id
+               JOIN datasets d ON t.dataset_id=d.id WHERE c.id=? AND d.scope=?"""
+    if for_update and not isinstance(db, sqlite3.Connection):
+        query += " FOR UPDATE OF c"
+    row = db.execute(query, (case_id, user["scope"])).fetchone()
     if not row:
         raise Problem("Investigation was not found.", 404)
     return row
@@ -164,6 +181,25 @@ def case_for(db, user, case_id):
 def event(db, user, case_id, kind, value):
     db.execute("INSERT INTO case_events(case_id,kind,text,actor,at) VALUES (?,?,?,?,?)",
                (case_id, kind, value, user["username"], now()))
+
+
+def team_members(db, user):
+    rows = db.execute("SELECT id,username,role FROM users WHERE scope=? ORDER BY username", (user["scope"],))
+    return {"users": [dict(row) for row in rows]}
+
+
+def assign_case(db, user, case_id, body):
+    if user["role"] not in ("supervisor", "administrator"):
+        raise Problem("Supervisor access is required to assign cases.", 403)
+    case = case_for(db, user, case_id, for_update=True)
+    assignee = field(body.get("assignee"), "Assignee", 80)
+    if not db.execute("SELECT id FROM users WHERE username=? AND scope=?", (assignee, user["scope"])).fetchone():
+        raise Problem("Assignee was not found.", 404)
+    if assignee != case["assignee"]:
+        db.execute("UPDATE cases SET assignee=? WHERE id=?", (assignee, case_id))
+        event(db, user, case_id, "history", f"Assigned to {assignee}.")
+        audit(db, user, f"Assigned case {case_id} to {assignee}")
+    return {"id": case_id}
 
 
 def open_case(db, user, body):
@@ -177,20 +213,20 @@ def open_case(db, user, body):
         raise Problem("Transaction was not found.", 404)
     assignee = field(body.get("assignee") or user["username"], "Assignee", 80)
     if assignee != user["username"]:
-        if user["role"] != "supervisor":
+        if user["role"] not in ("supervisor", "administrator"):
             raise Problem("Supervisor access is required to assign another investigator.", 403)
         if not db.execute("SELECT 1 FROM users WHERE username=? AND scope=?", (assignee,user["scope"])).fetchone():
             raise Problem("Assignee was not found.", 404)
-    case_id = db.execute("""INSERT INTO cases(transaction_id,title,assignee,status,created_at)
-                            VALUES (?,?,?,'Open',?)""", (tx_id,title,assignee,now())).lastrowid
+    case_id = insert_id(db, """INSERT INTO cases(transaction_id,title,assignee,status,created_at)
+                            VALUES (?,?,?,'Open',?)""", (tx_id,title,assignee,now()))
     event(db, user, case_id, "history", f"Opened from {tx['ref']} and assigned to {assignee}.")
     audit(db, user, f"Opened case {case_id}: {title}")
     return {"id": case_id}
 
 
 def update_case(db, user, case_id, action, body):
-    case = case_for(db, user, case_id)
-    if case["assignee"] != user["username"] and user["role"] != "supervisor":
+    case = case_for(db, user, case_id, for_update=True)
+    if case["assignee"] != user["username"] and user["role"] not in ("supervisor", "administrator"):
         raise Problem("This action requires the assigned investigator or a supervisor.", 403)
     if action == "notes":
         if case["status"] != "Open":
@@ -203,7 +239,7 @@ def update_case(db, user, case_id, action, body):
         allowed = {"Open":["In review"], "In review":["Closed","Open"], "Closed":["Open"]}
         if target not in allowed[case["status"]]:
             raise Problem("Invalid transition for the current case state.", 409)
-        if case["status"] != "Open" and user["role"] != "supervisor":
+        if case["status"] != "Open" and user["role"] not in ("supervisor", "administrator"):
             raise Problem("Supervisor access is required to complete review.", 403)
         db.execute("UPDATE cases SET status=? WHERE id=?", (target,case_id))
         message = f"{case['status']} → {target}"

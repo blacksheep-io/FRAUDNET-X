@@ -22,7 +22,7 @@ export function Cases({
   const [team, setTeam] = useState<User[]>([]),
     [teamError, setTeamError] = useState("");
   useEffect(() => {
-    if (!ws.hosted || !supervisor) return;
+    if (!supervisor) return;
     let active = true;
     api<{ users: User[] }>("/team")
       .then((result) => {
@@ -34,7 +34,7 @@ export function Cases({
     return () => {
       active = false;
     };
-  }, [ws.hosted, supervisor]);
+  }, [supervisor]);
   const canEdit = c && (c.assignee === ws.user.username || supervisor);
   if (!c)
     return (
@@ -83,7 +83,7 @@ export function Cases({
         <a className="button" href={"/api/cases/" + c.id + "/report"} download>
           <Download size={16} /> Export case report
         </a>
-        {ws.hosted && supervisor && (
+        {supervisor && (
           <form
             key={c.id + "-" + c.assignee}
             onSubmit={(e) => {
